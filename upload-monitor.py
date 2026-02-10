@@ -161,6 +161,21 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
     def get_upload_status(self):
         try:
             log_file = '/var/log/rclone-gdrive.log'
+            cache_dir = '/root/.cache/rclone/vfs/'
+            
+            # 获取缓存大小
+            cache_size_bytes = 0
+            try:
+                result = subprocess.run(
+                    ['du', '-sb', cache_dir],
+                    capture_output=True,
+                    text=True,
+                    timeout=3
+                )
+                if result.returncode == 0:
+                    cache_size_bytes = int(result.stdout.split()[0])
+            except:
+                pass
             
             # 优化：只读取最近的日志（最后 2000 行 + 所有 upload succeeded）
             # 1. 读取所有 upload succeeded（用于已完成列表）
@@ -355,6 +370,9 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
             daily_used_gb = daily_uploaded / (1024**3)
             daily_percent = (daily_used_gb / daily_quota_gb) * 100
             
+            # 格式化缓存大小
+            cache_size = self.format_size(cache_size_bytes)
+            
             return {
                 'uploading': uploading,
                 'pending': pending,
@@ -362,6 +380,8 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                 'totalSize': total_size,
                 'uploadSpeed': upload_speed,
                 'uploadProgress': upload_progress,
+                'cacheSize': cache_size,
+                'cacheSizeBytes': cache_size_bytes,
                 'dailyQuota': {
                     'total': daily_quota_gb,
                     'used': round(daily_used_gb, 2),
@@ -387,6 +407,8 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                 'totalSize': '0 B',
                 'uploadSpeed': '0 B/s',
                 'uploadProgress': 0,
+                'cacheSize': '0 B',
+                'cacheSizeBytes': 0,
                 'dailyQuota': {'total': 750, 'used': 0, 'remaining': 750, 'percent': 0},
                 'uploadingFiles': [],
                 'pendingFiles': [],

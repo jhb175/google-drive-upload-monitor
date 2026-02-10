@@ -122,6 +122,7 @@
         .stat-card.pending { background: linear-gradient(135deg, #FF9800 0%, #F57C00 100%); }
         .stat-card.completed { background: linear-gradient(135deg, #2196F3 0%, #1976D2 100%); }
         .stat-card.speed { background: linear-gradient(135deg, #9C27B0 0%, #7B1FA2 100%); }
+        .stat-card.cache { background: linear-gradient(135deg, #00BCD4 0%, #0097A7 100%); }
         
         .stat-card.uploading .label,
         .stat-card.uploading .value,
@@ -130,7 +131,9 @@
         .stat-card.completed .label,
         .stat-card.completed .value,
         .stat-card.speed .label,
-        .stat-card.speed .value { color: white; }
+        .stat-card.speed .value,
+        .stat-card.cache .label,
+        .stat-card.cache .value { color: white; }
         
         /* 正在上传区域 - 始终显示，卡片式布局 */
         .uploading-section {
@@ -520,6 +523,11 @@
                 <div class="label">上传速度</div>
                 <div class="value" id="uploadSpeed" style="font-size: 24px;">-</div>
             </div>
+            <div class="stat-card cache">
+                <div class="icon">💾</div>
+                <div class="label">本地缓存</div>
+                <div class="value" id="cacheSize" style="font-size: 24px;">-</div>
+            </div>
         </div>
         
         <!-- 正在上传区域 - 始终显示 -->
@@ -706,6 +714,7 @@
                 document.getElementById('pendingCount').textContent = data.pending || 0;
                 document.getElementById('completedCount').textContent = data.completedTotal || 0;
                 document.getElementById('uploadSpeed').textContent = data.uploadSpeed || '0 B/s';
+                document.getElementById('cacheSize').textContent = data.cacheSize || '0 B';
                 
                 // 更新每日额度
                 const quota = data.dailyQuota || {total: 750, used: 0, remaining: 750, percent: 0};
