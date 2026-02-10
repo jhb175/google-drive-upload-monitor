@@ -6,6 +6,72 @@ Real-time monitoring system for Google Drive uploads via rclone, with progress t
 ![Python](https://img.shields.io/badge/python-3.x-green)
 ![License](https://img.shields.io/badge/license-MIT-orange)
 
+## 🇨🇳 中文说明
+
+Google Drive 上传监控系统 - 基于 rclone 的实时上传监控工具，提供进度跟踪、剩余时间预估和每日配额管理。
+
+### 核心功能
+- **实时监控**：1 秒刷新，即时显示上传状态
+- **进度跟踪**：每个文件显示上传百分比和预估剩余时间
+- **配额管理**：实时显示 Google Drive 每日 750GB 配额使用情况
+- **队列管理**：显示正在上传、等待上传和已完成的文件
+- **美观界面**：响应式设计，卡片式布局，分页显示
+
+### 适用场景
+- 服务器批量上传文件到 Google Drive
+- PT 下载后自动上传到云盘
+- 需要监控上传进度和速度
+- 管理 Google Drive 每日配额
+
+### 技术特点
+- Python 3 后端 + 纯前端（无需数据库）
+- 解析 rclone 日志获取实时状态
+- HTTP Basic Auth 认证保护
+- systemd 服务管理，开机自启
+- API 响应时间 ~0.5 秒
+
+### 快速开始
+```bash
+# 1. 克隆仓库
+git clone https://github.com/jhb175/google-drive-upload-monitor.git
+
+# 2. 修改认证信息（upload-monitor.py）
+USERNAME = 'your_username'
+PASSWORD = 'your_password'
+
+# 3. 部署服务
+sudo cp upload-monitor.py /tmp/
+sudo cp upload-monitor.html /tmp/
+sudo cp upload-monitor.service /etc/systemd/system/
+sudo systemctl enable --now upload-monitor.service
+
+# 4. 访问监控页面
+http://your-server:8888
+```
+
+### 界面预览
+```
+📤 Google Drive 上传监控
+最后更新：2026-02-10 15:30:45
+
+☁️ Google Drive 每日额度 (750GB)
+已使用: 158.7 GB  剩余: 591.3 GB  使用率: 21.2%
+[████████████░░░░░░░░░░░░░░░░░░░░░░] 21.2%
+
+🔄 正在上传 (1)  ⏳ 等待上传 (2)  ✅ 已完成 (230)  ⚡ 上传速度 (40.096 MiB/s)
+
+🔄 正在上传
+┌─────────────────────────────────────────┐
+│ 🔄 疯狂动物城2 (2025) - 2160p.mkv      │
+│ 电影/动画电影/疯狂动物城2 (2025)/...   │
+│ 大小: 18.958 GB  速度: ⚡ 40.096 MiB/s │
+│ 剩余: ⏱️ 8分31秒                        │
+│ [████████████████████████░░░░░░░░░░] 66%│
+└─────────────────────────────────────────┘
+```
+
+---
+
 ## ✨ Features
 
 ### 🚀 Real-time Monitoring
