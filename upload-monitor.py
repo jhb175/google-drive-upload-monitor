@@ -7,14 +7,30 @@ import subprocess
 import re
 import os
 import base64
+import html
+import time
 from datetime import datetime
+from collections import defaultdict
 
-# 认证配置
-USERNAME = 'jdyyds'
-PASSWORD = 'f15015699065'
+# 认证配置 - 支持环境变量
+USERNAME = os.environ.get('MONITOR_USERNAME', 'jdyyds')
+PASSWORD = os.environ.get('MONITOR_PASSWORD', 'f15015699065')
+
+# 安全配置
+DEBUG_MODE = os.environ.get('DEBUG_MODE', 'false').lower() == 'true'
+RATE_LIMIT_REQUESTS = 60  # 每分钟最多请求数
+RATE_LIMIT_WINDOW = 60    # 时间窗口（秒）
+
+# 请求频率限制
+request_counts = defaultdict(list)
 
 class UploadMonitorHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
+        # 速率限制检查
+        if not self.check_rate_limit():
+            self.send_error(429, "Too Many Requests")
+            return
+        
         # 检查认证
         if not self.check_auth():
             self.send_auth_request()
@@ -27,7 +43,8 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         elif self.path == '/api/upload-status':
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
-            self.send_header('Access-Control-Allow-Origin', '*')
+            # 移除 CORS 头，只允许同域访问
+            # self.send_header('Access-Control-Allow-Origin', '*')
             self.end_headers()
             
             data = self.get_upload_status()
@@ -35,6 +52,25 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         
         else:
             return SimpleHTTPRequestHandler.do_GET(self)
+    
+    def check_rate_limit(self):
+        """检查请求频率限制"""
+        client_ip = self.client_address[0]
+        current_time = time.time()
+        
+        # 清理过期记录
+        request_counts[client_ip] = [
+            t for t in request_counts[client_ip]
+            if current_time - t < RATE_LIMIT_WINDOW
+        ]
+        
+        # 检查是否超限
+        if len(request_counts[client_ip]) >= RATE_LIMIT_REQUESTS:
+            return False
+        
+        # 记录本次请求
+        request_counts[client_ip].append(current_time)
+        return True
     
     def check_auth(self):
         """检查 HTTP Basic Auth"""
@@ -61,7 +97,7 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         self.send_header('Content-type', 'text/html; charset=utf-8')
         self.end_headers()
         
-        html = '''
+        html_content = '''
         <!DOCTYPE html>
         <html>
         <head>
@@ -101,11 +137,26 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         </body>
         </html>
         '''
-        self.wfile.write(html.encode('utf-8'))
+        self.wfile.write(html_content.encode('utf-8'))
     
     def log_message(self, format, *args):
         """自定义日志格式"""
-        pass  # 减少日志输出
+        if DEBUG_MODE:
+            super().log_message(format, *args)
+    
+    def sanitize_path(self, file_path):
+        """清理和验证文件路径，防止路径遍历"""
+        # 移除危险字符
+        file_path = file_path.replace('..', '').replace('~', '')
+        # 规范化路径
+        file_path = os.path.normpath(file_path)
+        # 移除开头的 /
+        file_path = file_path.lstrip('/')
+        return file_path
+    
+    def escape_html(self, text):
+        """转义 HTML 特殊字符，防止 XSS"""
+        return html.escape(str(text))
     
     def get_upload_status(self):
         try:
@@ -141,15 +192,18 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
             today = datetime.now().strftime('%Y/%m/%d')
             
             # === 1. 解析最近日志（速度、正在上传、排队） ===
+            # 第一遍：收集正在上传的文件
             for line in recent_lines:
                 # 正在传输的文件（从 Transferring 行解析）
-                # 格式: * 电影/动画电影/疯狂动物城2 (2025)/…物城2 (2025) - 2160p.mkv: 24% /18.958Gi, 28.587Mi/s, 8m31s
                 if line.strip().startswith('*') and '%' in line and '/s' in line:
-                    # 匹配格式：* 路径: 百分比% /大小, 速度/s, 时间
                     match = re.search(r'\*\s+(.+?):\s+(\d+)%\s+/([\d.]+[KMGT]i)', line)
                     if match:
-                        file_path = match.group(1).strip()
+                        file_path = self.sanitize_path(match.group(1).strip())
                         file_name = os.path.basename(file_path)
+                        # XSS 防护：转义文件名
+                        file_name = self.escape_html(file_name)
+                        file_path = self.escape_html(file_path)
+                        
                         percent = match.group(2)
                         total_size = match.group(3)
                         
@@ -183,10 +237,11 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                             'percent': percent,
                             'eta': eta
                         }
-                
-                # 上传速度 - 从 Transferred 行提取
+            
+            # 第二遍：收集排队和速度信息
+            for line in recent_lines:
+                # 上传速度
                 if 'Transferred:' in line and 'ETA' in line:
-                    # 格式: Transferred:   	    1.336 GiB / 35.548 GiB, 4%, 39.160 MiB/s, ETA 14m54s
                     speed_match = re.search(r'([\d.]+\s*[KMGT]i?B)/s', line)
                     if speed_match:
                         upload_speed = speed_match.group(1) + '/s'
@@ -195,9 +250,26 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                 if 'queuing for upload' in line:
                     match = re.search(r'(.+?): vfs cache: queuing for upload', line)
                     if match:
-                        file_path = match.group(1).split('INFO  : ')[-1]
+                        file_path = self.sanitize_path(match.group(1).split('INFO  : ')[-1])
                         file_name = os.path.basename(file_path)
-                        if file_name not in uploading_files:
+                        
+                        # 检查是否正在上传
+                        is_uploading = False
+                        for uploading_name in uploading_files.keys():
+                            if '…' in uploading_name:
+                                suffix = uploading_name.split('…')[-1]
+                                if file_name.endswith(suffix):
+                                    is_uploading = True
+                                    break
+                            elif uploading_name == file_name:
+                                is_uploading = True
+                                break
+                        
+                        if not is_uploading:
+                            # XSS 防护
+                            file_name = self.escape_html(file_name)
+                            file_path = self.escape_html(file_path)
+                            
                             file_size = self.get_file_size(file_path)
                             pending_files[file_name] = {
                                 'name': file_name,
@@ -208,18 +280,21 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                                 'sizeBytes': self.parse_size_to_bytes(file_size)
                             }
             
-            # === 2. 解析已完成文件（只处理今日的，减少计算量） ===
+            # === 2. 解析已完成文件 ===
             for line in completed_lines:
                 if 'upload succeeded' in line or 'Copied (new)' in line:
                     file_time = self.extract_time(line)
-                    # 只处理今日的文件
                     if not file_time.startswith(today):
                         continue
                     
                     match = re.search(r'(.+?): (vfs cache: upload succeeded|Copied)', line)
                     if match:
-                        file_path = match.group(1).split('INFO  : ')[-1]
+                        file_path = self.sanitize_path(match.group(1).split('INFO  : ')[-1])
                         file_name = os.path.basename(file_path)
+                        # XSS 防护
+                        file_name = self.escape_html(file_name)
+                        file_path = self.escape_html(file_path)
+                        
                         file_size = self.get_file_size(file_path)
                         
                         completed_files[file_name] = {
@@ -231,7 +306,6 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                             'size': file_size
                         }
                         
-                        # 统计今日上传量
                         size_bytes = self.parse_size_to_bytes(file_size)
                         daily_uploaded += size_bytes
             
@@ -248,35 +322,25 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
             # 获取缓存状态
             cache_info = self.get_cache_info(recent_lines)
             
-            # 修正统计数字：使用实际文件列表长度
+            # 修正统计数字
             uploading = len(uploading_files)
             pending = len(pending_files)
             total_size = cache_info.get('total_size', '0 B')
             
             # 构建文件列表
-            uploading_list = []
-            pending_list = []
-            completed_list = []
-            
-            # 正在上传的文件（按大小排序）
-            if uploading > 0:
-                sorted_uploading = sorted(
-                    uploading_files.values(),
-                    key=lambda x: x.get('sizeBytes', 0),
-                    reverse=True
-                )
-                uploading_list = sorted_uploading[:uploading]
-            
-            # 等待上传的文件（按大小排序）
-            remaining_pending = [f for f in pending_files.values() 
-                               if f['name'] not in [u['name'] for u in uploading_list]]
-            pending_list = sorted(
-                remaining_pending,
+            uploading_list = sorted(
+                uploading_files.values(),
                 key=lambda x: x.get('sizeBytes', 0),
                 reverse=True
-            )[:50]  # 最多显示 50 个
+            )
             
-            # 已完成的文件（按时间排序，最多 100 条）
+            uploading_names = set(f['name'] for f in uploading_list)
+            pending_list = sorted(
+                [f for f in pending_files.values() if f['name'] not in uploading_names],
+                key=lambda x: x.get('sizeBytes', 0),
+                reverse=True
+            )[:50]
+            
             completed_list = sorted(
                 completed_files.values(),
                 key=lambda x: x.get('time', ''),
@@ -286,7 +350,7 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
             # 计算进度
             upload_progress = self.calculate_progress(cache_info)
             
-            # 计算每日额度使用
+            # 计算每日额度
             daily_quota_gb = 750
             daily_used_gb = daily_uploaded / (1024**3)
             daily_percent = (daily_used_gb / daily_quota_gb) * 100
@@ -310,9 +374,12 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
             }
         
         except Exception as e:
-            print(f"Error: {e}")
-            import traceback
-            traceback.print_exc()
+            # 生产模式隐藏详细错误
+            if DEBUG_MODE:
+                print(f"Error: {e}")
+                import traceback
+                traceback.print_exc()
+            
             return {
                 'uploading': 0,
                 'pending': 0,
@@ -323,7 +390,8 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
                 'dailyQuota': {'total': 750, 'used': 0, 'remaining': 750, 'percent': 0},
                 'uploadingFiles': [],
                 'pendingFiles': [],
-                'completedFiles': []
+                'completedFiles': [],
+                'error': 'Internal server error' if not DEBUG_MODE else str(e)
             }
     
     def get_cache_info(self, log_lines):
@@ -352,9 +420,17 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         return ''
     
     def get_file_size(self, file_path):
-        """获取本地文件大小"""
+        """获取本地文件大小（带路径验证）"""
         try:
-            full_path = f"/data/clouddrive/gdrive/{file_path}"
+            # 路径验证
+            base_path = "/data/clouddrive/gdrive"
+            full_path = os.path.join(base_path, file_path)
+            full_path = os.path.normpath(full_path)
+            
+            # 确保路径在允许的目录内
+            if not full_path.startswith(base_path):
+                return ''
+            
             if os.path.exists(full_path):
                 size = os.path.getsize(full_path)
                 return self.format_size(size)
@@ -367,13 +443,11 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         if not size_str:
             return 0
         try:
-            # 处理 GiB/MiB/KiB 格式
             match = re.match(r'([\d.]+)\s*([KMGT]?i?B)', size_str)
             if match:
                 value = float(match.group(1))
                 unit = match.group(2)
                 
-                # 统一转换表（支持 GB 和 GiB）
                 multipliers = {
                     'B': 1,
                     'KB': 1024, 'KiB': 1024,
@@ -399,7 +473,7 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         return f"{bytes:.2f} {sizes[i]}"
     
     def format_time(self, seconds):
-        """格式化时间（秒 -> 可读格式）"""
+        """格式化时间"""
         if seconds < 60:
             return f"{seconds}秒"
         elif seconds < 3600:
@@ -409,10 +483,7 @@ class UploadMonitorHandler(SimpleHTTPRequestHandler):
         else:
             hours = seconds // 3600
             minutes = (seconds % 3600) // 60
-            if minutes > 0:
-                return f"{hours}小时{minutes}分"
-            else:
-                return f"{hours}小时"
+            return f"{hours}小时{minutes}分" if minutes > 0 else f"{hours}小时"
     
     def calculate_progress(self, cache_info):
         """计算上传进度"""
@@ -437,6 +508,8 @@ def run_server(port=8888):
     print(f'🚀 上传监控服务已启动: http://0.0.0.0:{port}')
     print(f'📊 访问地址: http://54.37.81.236:{port}')
     print(f'🔒 认证已启用: 用户名 {USERNAME}')
+    print(f'🛡️  安全模式: {"调试" if DEBUG_MODE else "生产"}')
+    print(f'⏱️  速率限制: {RATE_LIMIT_REQUESTS} 请求/分钟')
     print('按 Ctrl+C 停止服务')
     httpd.serve_forever()
 
