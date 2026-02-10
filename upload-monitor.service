@@ -1,0 +1,14 @@
+[Unit]
+Description=Google Drive Upload Monitor
+After=network.target rclone-gdrive.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/tmp
+ExecStart=/usr/bin/python3 /tmp/upload-monitor.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
